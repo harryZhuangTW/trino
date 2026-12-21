@@ -1098,11 +1098,14 @@ public class TestCheckpointWriter
                 }
                 comparableStats.put(key, stringValue);
             }
-            else if (type instanceof DecimalType decimalType && statsValue instanceof Double doubleValue) {
-                // Convert Decimals to a String representation for comparison
-                comparableStats.put(key, BigDecimal.valueOf(doubleValue)
+            else if (type instanceof DecimalType decimalType && statsValue instanceof Number number) {
+                BigDecimal decimal = number instanceof BigDecimal bigDecimal ? bigDecimal : BigDecimal.valueOf(number.doubleValue());
+                comparableStats.put(key, decimal
                         .setScale(decimalType.getScale(), HALF_UP)
                         .toPlainString());
+            }
+            else if (statsValue instanceof BigDecimal bigDecimal) {
+                comparableStats.put(key, bigDecimal.stripTrailingZeros().toPlainString());
             }
             else {
                 comparableStats.put(key, statsValue.toString());

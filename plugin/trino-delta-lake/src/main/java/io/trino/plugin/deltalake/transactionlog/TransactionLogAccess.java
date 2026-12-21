@@ -428,8 +428,7 @@ public class TransactionLogAccess
             TableSnapshot tableSnapshot)
     {
         Set<String> baseColumnNames = tableHandle.getProjectedColumns().orElse(ImmutableSet.of()).stream()
-                .filter(DeltaLakeColumnHandle::isBaseColumn) // Only base column stats are supported
-                .map(DeltaLakeColumnHandle::columnName)
+                .map(DeltaLakeColumnHandle::baseColumnName)
                 .collect(toImmutableSet());
         return getActiveFiles(
                 session,

@@ -55,9 +55,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static io.trino.plugin.deltalake.DeltaLakeAnalyzeProperties.AnalyzeMode.FULL_REFRESH;
+import static io.trino.plugin.deltalake.DeltaLakeColumnHandle.isMetadataColumnHandle;
 import static io.trino.plugin.deltalake.DeltaLakeMetadata.createStatisticsPredicate;
 import static io.trino.plugin.deltalake.DeltaLakeSessionProperties.getDynamicFilteringWaitTimeout;
 import static io.trino.plugin.deltalake.DeltaLakeSessionProperties.getMaxSplitSize;
@@ -185,16 +185,15 @@ public class DeltaLakeSplitManager
             validDataFiles = filterValidDataFilesForOptimize(validDataFiles, maxScannedFileSizeInBytes.get());
         }
 
-        Set<String> predicatedColumnNames = Stream.concat(
+        Set<String> schemaColumnNames = extractSchema(metadataEntry, tableHandle.getProtocolEntry(), typeManager).stream()
+                .map(DeltaLakeColumnMetadata::name)
+                .collect(toImmutableSet());
+        Set<DeltaLakeColumnHandle> predicatedColumns = Stream.concat(
                         nonPartitionConstraint.getDomains().orElseThrow().keySet().stream(),
                         columnsCoveredByDynamicFilter.stream()
                                 .map(DeltaLakeColumnHandle.class::cast))
-                .map(DeltaLakeColumnHandle::baseColumnName)
+                .filter(column -> !isMetadataColumnHandle(column) && schemaColumnNames.contains(column.baseColumnName()))
                 .collect(toImmutableSet());
-        List<DeltaLakeColumnMetadata> schema = extractSchema(metadataEntry, tableHandle.getProtocolEntry(), typeManager);
-        List<DeltaLakeColumnMetadata> predicatedColumns = schema.stream()
-                .filter(column -> predicatedColumnNames.contains(column.name()))
-                .collect(toImmutableList());
         Map<String, ColumnHandle> assignments = constraint.getAssignments();
         ConnectorExpressionEvaluator.Prepared prepared = evaluator.prepare(
                 session, constraint.getExpression());
@@ -234,8 +233,7 @@ public class DeltaLakeSplitManager
 
                     TupleDomain<DeltaLakeColumnHandle> statisticsPredicate = createStatisticsPredicate(
                             addAction,
-                            predicatedColumns,
-                            metadataEntry.getLowercasePartitionColumns());
+                            predicatedColumns);
                     if (!nonPartitionConstraint.overlaps(statisticsPredicate)) {
                         return Stream.empty();
                     }

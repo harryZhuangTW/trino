@@ -4745,19 +4745,29 @@ public class DeltaLakeMetadata
             List<DeltaLakeColumnMetadata> schema,
             List<String> canonicalPartitionColumns)
     {
+        return createStatisticsPredicate(
+                addFileEntry,
+                schema.stream()
+                        .map(column -> toColumnHandle(column.name(), column.type(), column.fieldId(), column.physicalName(), column.physicalColumnType(), canonicalPartitionColumns))
+                        .collect(toImmutableList()));
+    }
+
+    public static TupleDomain<DeltaLakeColumnHandle> createStatisticsPredicate(
+            AddFileEntry addFileEntry,
+            Collection<DeltaLakeColumnHandle> predicatedColumns)
+    {
         return addFileEntry.getStats()
                 .map(deltaLakeFileStatistics -> withColumnDomains(
-                        schema.stream()
-                                .filter(column -> canUseInPredicate(column.columnMetadata()))
+                        predicatedColumns.stream()
+                                .filter(column -> canUseInPredicate(column.type()))
                                 .collect(toImmutableMap(
-                                        column -> DeltaLakeMetadata.toColumnHandle(column.name(), column.type(), column.fieldId(), column.physicalName(), column.physicalColumnType(), canonicalPartitionColumns),
-                                        column -> buildColumnDomain(column, deltaLakeFileStatistics, canonicalPartitionColumns)))))
+                                        identity(),
+                                        column -> buildColumnDomain(column, deltaLakeFileStatistics)))))
                 .orElseGet(TupleDomain::all);
     }
 
-    private static boolean canUseInPredicate(ColumnMetadata column)
+    private static boolean canUseInPredicate(Type type)
     {
-        Type type = column.getType();
         return type.equals(TINYINT)
                 || type.equals(SMALLINT)
                 || type.equals(INTEGER)
@@ -4771,49 +4781,49 @@ public class DeltaLakeMetadata
                 || type.equals(VARCHAR);
     }
 
-    private static Domain buildColumnDomain(DeltaLakeColumnMetadata column, DeltaLakeFileStatistics stats, List<String> canonicalPartitionColumns)
+    private static Domain buildColumnDomain(DeltaLakeColumnHandle column, DeltaLakeFileStatistics stats)
     {
-        Optional<Long> nullCount = stats.getNullCount(column.physicalName());
+        Type type = column.type();
+        Optional<Long> nullCount = stats.getNullCount(column);
         if (nullCount.isEmpty()) {
             // No stats were collected for this column; this can happen in 2 scenarios:
             // 1. The column didn't exist in the schema when the data file was created
             // 2. The column does exist in the file, but Spark property 'delta.dataSkippingNumIndexedCols'
             //    was used to limit the number of columns for which stats are collected
             // Since we don't know which scenario we're dealing with, we can't make a decision to prune.
-            return Domain.all(column.type());
+            return Domain.all(type);
         }
         if (stats.getNumRecords().equals(nullCount)) {
-            return Domain.onlyNull(column.type());
+            return Domain.onlyNull(type);
         }
 
         boolean hasNulls = nullCount.get() > 0;
-        DeltaLakeColumnHandle deltaLakeColumnHandle = toColumnHandle(column.name(), column.type(), column.fieldId(), column.physicalName(), column.physicalColumnType(), canonicalPartitionColumns);
-        Optional<Object> minValue = stats.getMinColumnValue(deltaLakeColumnHandle);
-        if (minValue.isPresent() && isFloatingPointNaN(column.type(), minValue.get())) {
-            return allValues(column.type(), hasNulls);
+        Optional<Object> minValue = stats.getMinColumnValue(column);
+        if (minValue.isPresent() && isFloatingPointNaN(type, minValue.get())) {
+            return allValues(type, hasNulls);
         }
-        if (isNotFinite(minValue, column.type())) {
+        if (isNotFinite(minValue, type)) {
             minValue = Optional.empty();
         }
-        Optional<Object> maxValue = stats.getMaxColumnValue(deltaLakeColumnHandle);
-        if (maxValue.isPresent() && isFloatingPointNaN(column.type(), maxValue.get())) {
-            return allValues(column.type(), hasNulls);
+        Optional<Object> maxValue = stats.getMaxColumnValue(column);
+        if (maxValue.isPresent() && isFloatingPointNaN(type, maxValue.get())) {
+            return allValues(type, hasNulls);
         }
-        if (isNotFinite(maxValue, column.type())) {
+        if (isNotFinite(maxValue, type)) {
             maxValue = Optional.empty();
         }
         if (minValue.isPresent() && maxValue.isPresent()) {
             return Domain.create(
-                    ofRanges(range(column.type(), minValue.get(), true, maxValue.get(), true)),
+                    ofRanges(range(type, minValue.get(), true, maxValue.get(), true)),
                     hasNulls);
         }
         if (minValue.isPresent()) {
-            return Domain.create(ofRanges(greaterThanOrEqual(column.type(), minValue.get())), hasNulls);
+            return Domain.create(ofRanges(greaterThanOrEqual(type, minValue.get())), hasNulls);
         }
 
         return maxValue
-                .map(value -> Domain.create(ofRanges(lessThanOrEqual(column.type(), value)), hasNulls))
-                .orElseGet(() -> Domain.all(column.type()));
+                .map(value -> Domain.create(ofRanges(lessThanOrEqual(type, value)), hasNulls))
+                .orElseGet(() -> Domain.all(type));
     }
 
     private static boolean isNotFinite(Optional<Object> value, Type type)

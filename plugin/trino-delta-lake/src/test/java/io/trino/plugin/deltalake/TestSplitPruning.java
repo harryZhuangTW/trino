@@ -357,6 +357,10 @@ public class TestSplitPruning
         testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE arr = ARRAY[5]", 3, 9);
         testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE m = MAP(ARRAY[1], ARRAY['a'])", 3, 9);
         testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE row = ROW(2, 'b')", 3, 9);
+        testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE row.s1 = 2", 3, 3);
+        testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE row.s2 = 'b'", 3, 3);
+        testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE row.s1 IS NULL", 0, 0);
+        testCountQuery("SELECT count(*) FROM parquet_struct_statistics WHERE row.s1 IS NOT NULL", 9, 9);
     }
 
     @Test
@@ -372,16 +376,44 @@ public class TestSplitPruning
                 Set.of(),
                 0);
 
-        // TODO pruning does not work on primitive fields inside a struct, expected splits should be 1 after file pruning (https://github.com/trinodb/trino/issues/17164)
         assertResultAndSplitCount(
                 "SELECT grandparent.parent1.child1 FROM nested_fields WHERE parent.child1 > 600",
                 Set.of(70.99, 80.99, 90.99, 100.99),
-                2);
+                1);
 
-        // TODO pruning does not work on primitive fields inside a struct, expected splits should be 0 after file pruning (https://github.com/trinodb/trino/issues/17164)
         assertResultAndSplitCount(
                 "SELECT grandparent.parent1.child1 FROM nested_fields WHERE parent.child1 > 1000",
                 Set.of(),
+                0);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE parent.child2 = 'USA'",
+                Set.of(3),
+                1);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE parent.child2 >= 'ZZZ'",
+                Set.of(),
+                0);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE grandparent.parent1.child1 > 60.99",
+                Set.of(7, 8, 9, 10),
+                1);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE grandparent.parent2.child1 > DATE '2023-06-01'",
+                Set.of(7, 8, 9, 10),
+                1);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE parent.child1 IS NULL",
+                Set.of(),
+                0);
+
+        assertResultAndSplitCount(
+                "SELECT id FROM nested_fields WHERE parent.child1 IS NOT NULL",
+                Set.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
                 2);
     }
 

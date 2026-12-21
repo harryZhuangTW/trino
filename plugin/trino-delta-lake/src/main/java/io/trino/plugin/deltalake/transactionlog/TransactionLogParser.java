@@ -207,7 +207,11 @@ public final class TransactionLogParser
     public static Object deserializeColumnValue(DeltaLakeColumnHandle column, String valueString, Function<String, Long> timestampReader, Function<String, Long> timestampWithZoneReader)
     {
         verify(column.isBaseColumn(), "Unexpected dereference: %s", column);
-        Type type = column.baseType();
+        return deserializeColumnValue(column.baseColumnName(), column.baseType(), valueString, timestampReader, timestampWithZoneReader);
+    }
+
+    public static Object deserializeColumnValue(String columnName, Type type, String valueString, Function<String, Long> timestampReader, Function<String, Long> timestampWithZoneReader)
+    {
         try {
             if (type.equals(BOOLEAN)) {
                 if (valueString.equalsIgnoreCase("true")) {
@@ -255,13 +259,13 @@ public final class TransactionLogParser
         catch (RuntimeException e) {
             throw new TrinoException(
                     GENERIC_INTERNAL_ERROR,
-                    format("Unable to parse value [%s] from column %s with type %s", valueString, column.baseColumnName(), column.baseType()),
+                    format("Unable to parse value [%s] from column %s with type %s", valueString, columnName, type),
                     e);
         }
         // Anything else is not a supported DeltaLake column
         throw new TrinoException(
                 GENERIC_INTERNAL_ERROR,
-                format("Unable to parse value [%s] from column %s with type %s", valueString, column.baseColumnName(), column.baseType()));
+                format("Unable to parse value [%s] from column %s with type %s", valueString, columnName, type));
     }
 
     public static Optional<LastCheckpoint> readLastCheckpoint(TrinoFileSystem fileSystem, String tableLocation)

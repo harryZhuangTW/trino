@@ -21,13 +21,18 @@ import io.trino.filesystem.local.LocalInputFile;
 import io.trino.parquet.ParquetReaderOptions;
 import io.trino.plugin.base.metrics.FileFormatDataSourceStats;
 import io.trino.plugin.deltalake.DeltaLakeColumnHandle;
+import io.trino.plugin.deltalake.DeltaLakeColumnProjectionInfo;
 import io.trino.plugin.deltalake.DeltaLakeConfig;
+import io.trino.plugin.deltalake.transactionlog.AddFileEntry;
 import io.trino.plugin.deltalake.transactionlog.DeltaLakeTransactionLogEntry;
 import io.trino.plugin.deltalake.transactionlog.MetadataEntry;
 import io.trino.plugin.deltalake.transactionlog.ProtocolEntry;
 import io.trino.plugin.deltalake.transactionlog.checkpoint.CheckpointEntryIterator;
 import io.trino.plugin.deltalake.transactionlog.checkpoint.CheckpointSchemaManager;
+import io.trino.spi.predicate.Domain;
+import io.trino.spi.predicate.Range;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.predicate.ValueSet;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.DoubleType;
@@ -43,6 +48,8 @@ import java.io.File;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -50,6 +57,7 @@ import static com.google.common.base.Predicates.alwaysTrue;
 import static com.google.common.collect.Iterators.getOnlyElement;
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.trino.plugin.deltalake.DeltaLakeColumnType.REGULAR;
+import static io.trino.plugin.deltalake.DeltaLakeMetadata.createStatisticsPredicate;
 import static io.trino.plugin.deltalake.transactionlog.DeltaLakeSchemaSupport.serializeStatsAsJson;
 import static io.trino.plugin.deltalake.transactionlog.checkpoint.CheckpointEntryIterator.EntryType.METADATA;
 import static io.trino.plugin.deltalake.transactionlog.checkpoint.CheckpointEntryIterator.EntryType.PROTOCOL;
@@ -192,8 +200,30 @@ public class TestDeltaLakeFileStatistics
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("fl", REAL, OptionalInt.empty(), "fl", REAL, REGULAR, Optional.empty()))).isEqualTo(Optional.of((long) floatToIntBits(0.123f)));
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("in", INTEGER, OptionalInt.empty(), "in", INTEGER, REGULAR, Optional.empty()))).isEqualTo(Optional.of(20000000L));
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("l", BIGINT, OptionalInt.empty(), "l", BIGINT, REGULAR, Optional.empty()))).isEqualTo(Optional.of(10000000L));
-        Type rowType = RowType.rowType(RowType.field("s1", INTEGER), RowType.field("s3", VarcharType.createUnboundedVarcharType()));
+        Type rowType = RowType.rowType(RowType.field("s1", INTEGER), RowType.field("s2", VarcharType.createUnboundedVarcharType()));
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("row", rowType, OptionalInt.empty(), "row", rowType, REGULAR, Optional.empty()))).isEqualTo(Optional.empty());
+        DeltaLakeColumnHandle rowS1 = new DeltaLakeColumnHandle(
+                "row",
+                rowType,
+                OptionalInt.empty(),
+                "row",
+                rowType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(INTEGER, List.of(0), List.of("s1"))));
+        DeltaLakeColumnHandle rowS2 = new DeltaLakeColumnHandle(
+                "row",
+                rowType,
+                OptionalInt.empty(),
+                "row",
+                rowType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(VarcharType.createUnboundedVarcharType(), List.of(1), List.of("s2"))));
+        assertThat(fileStatistics.getMinColumnValue(rowS1)).isEqualTo(Optional.of(1L));
+        assertThat(fileStatistics.getMaxColumnValue(rowS1)).isEqualTo(Optional.of(1L));
+        assertThat(fileStatistics.getMinColumnValue(rowS2)).isEqualTo(Optional.of(utf8Slice("a")));
+        assertThat(fileStatistics.getMaxColumnValue(rowS2)).isEqualTo(Optional.of(utf8Slice("a")));
+        assertThat(fileStatistics.getNullCount(rowS1)).isEqualTo(Optional.of(0L));
+        assertThat(fileStatistics.getNullCount(rowS2)).isEqualTo(Optional.of(0L));
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("arr", new ArrayType(INTEGER), OptionalInt.empty(), "arr", new ArrayType(INTEGER), REGULAR, Optional.empty()))).isEqualTo(Optional.empty());
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("m", new MapType(INTEGER, VarcharType.createUnboundedVarcharType(), new TypeOperators()), OptionalInt.empty(), "m", new MapType(INTEGER, VarcharType.createUnboundedVarcharType(), new TypeOperators()), REGULAR, Optional.empty()))).isEqualTo(Optional.empty());
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("sh", SMALLINT, OptionalInt.empty(), "sh", SMALLINT, REGULAR, Optional.empty()))).isEqualTo(Optional.of(123L));
@@ -202,5 +232,198 @@ public class TestDeltaLakeFileStatistics
         // Unsupported types: return empty statistics, even if stats technically exist
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("bool", BOOLEAN, OptionalInt.empty(), "bool", BOOLEAN, REGULAR, Optional.empty()))).isEqualTo(Optional.empty());
         assertThat(fileStatistics.getMinColumnValue(new DeltaLakeColumnHandle("bin", VARBINARY, OptionalInt.empty(), "bin", VARBINARY, REGULAR, Optional.empty()))).isEqualTo(Optional.empty());
+    }
+
+    @Test
+    void testNestedJsonStatisticsColumnMappingAndCaseInsensitivity()
+            throws Exception
+    {
+        DeltaLakeJsonFileStatistics stats = DeltaLakeJsonFileStatistics.create(
+                """
+                {
+                  "numRecords": 3,
+                  "minValues": {
+                    "Col-Meta": {"Col-V": "val_1", "Inner": {"X": 10}}
+                  },
+                  "maxValues": {
+                    "Col-Meta": {"Col-V": "val_3", "Inner": {"X": 30}}
+                  },
+                  "nullCount": {
+                    "Col-Meta": {"Col-V": 0, "Inner": {"X": 1}}
+                  }
+                }
+                """);
+
+        Type innerType = RowType.rowType(RowType.field("x", INTEGER));
+        Type metaType = RowType.rowType(
+                RowType.field("v", VarcharType.createUnboundedVarcharType()),
+                RowType.field("inner", innerType));
+        Type metaPhysicalType = RowType.rowType(
+                RowType.field("col-v", VarcharType.createUnboundedVarcharType()),
+                RowType.field("inner", innerType));
+
+        DeltaLakeColumnHandle vColumn = new DeltaLakeColumnHandle(
+                "meta",
+                metaType,
+                OptionalInt.empty(),
+                "col-meta",
+                metaPhysicalType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(VarcharType.createUnboundedVarcharType(), List.of(0), List.of("col-v"))));
+        assertThat(stats.getMinColumnValue(vColumn)).isEqualTo(Optional.of(utf8Slice("val_1")));
+        assertThat(stats.getMaxColumnValue(vColumn)).isEqualTo(Optional.of(utf8Slice("val_3")));
+        assertThat(stats.getNullCount(vColumn)).isEqualTo(Optional.of(0L));
+
+        DeltaLakeColumnHandle xColumn = new DeltaLakeColumnHandle(
+                "meta",
+                metaType,
+                OptionalInt.empty(),
+                "col-meta",
+                metaPhysicalType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(INTEGER, List.of(1, 0), List.of("inner", "x"))));
+        assertThat(stats.getMinColumnValue(xColumn)).isEqualTo(Optional.of(10L));
+        assertThat(stats.getMaxColumnValue(xColumn)).isEqualTo(Optional.of(30L));
+        assertThat(stats.getNullCount(xColumn)).isEqualTo(Optional.of(1L));
+
+        DeltaLakeColumnHandle missingField = new DeltaLakeColumnHandle(
+                "meta",
+                metaType,
+                OptionalInt.empty(),
+                "col-meta",
+                metaPhysicalType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(INTEGER, List.of(2), List.of("missing"))));
+        assertThat(stats.getMinColumnValue(missingField)).isEmpty();
+        assertThat(stats.getMaxColumnValue(missingField)).isEmpty();
+        assertThat(stats.getNullCount(missingField)).isEmpty();
+    }
+
+    @Test
+    void testJsonDecimalStatisticsPreservePrecision()
+            throws Exception
+    {
+        DeltaLakeJsonFileStatistics stats = DeltaLakeJsonFileStatistics.create(
+                """
+                {
+                  "numRecords": 1,
+                  "minValues": {
+                    "d": 1234567890123456.78,
+                    "p": {"d": 1234567890123456.78}
+                  },
+                  "maxValues": {
+                    "d": 1234567890123456.78,
+                    "p": {"d": 1234567890123456.78}
+                  },
+                  "nullCount": {
+                    "d": 0,
+                    "p": {"d": 0}
+                  }
+                }
+                """);
+
+        DecimalType decimalType = DecimalType.createDecimalType(18, 2);
+        Object expected = new BigDecimal("1234567890123456.78").unscaledValue().longValueExact();
+
+        DeltaLakeColumnHandle topLevel = new DeltaLakeColumnHandle("d", decimalType, OptionalInt.empty(), "d", decimalType, REGULAR, Optional.empty());
+        assertThat(stats.getMinColumnValue(topLevel)).isEqualTo(Optional.of(expected));
+        assertThat(stats.getMaxColumnValue(topLevel)).isEqualTo(Optional.of(expected));
+
+        Type rowType = RowType.rowType(RowType.field("d", decimalType));
+        DeltaLakeColumnHandle nested = new DeltaLakeColumnHandle(
+                "p",
+                rowType,
+                OptionalInt.empty(),
+                "p",
+                rowType,
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(decimalType, List.of(0), List.of("d"))));
+        assertThat(stats.getMinColumnValue(nested)).isEqualTo(Optional.of(expected));
+        assertThat(stats.getMaxColumnValue(nested)).isEqualTo(Optional.of(expected));
+    }
+
+    @Test
+    void testNestedNullCountAndStatisticsPredicate()
+    {
+        Type rowType = RowType.rowType(RowType.field("child", INTEGER));
+        DeltaLakeColumnHandle childColumn = new DeltaLakeColumnHandle(
+                "parent",
+                rowType,
+                OptionalInt.empty(),
+                "col-parent",
+                RowType.rowType(RowType.field("col-child", INTEGER)),
+                REGULAR,
+                Optional.of(new DeltaLakeColumnProjectionInfo(INTEGER, List.of(0), List.of("col-child"))));
+
+        AddFileEntry noNulls = addFileWithJsonStats(
+                """
+                {
+                  "numRecords": 2,
+                  "minValues": {"col-parent": {"col-child": 10}},
+                  "maxValues": {"col-parent": {"col-child": 20}},
+                  "nullCount": {"col-parent": {"col-child": 0}}
+                }
+                """);
+        TupleDomain<DeltaLakeColumnHandle> noNullsPredicate = createStatisticsPredicate(noNulls, List.of(childColumn));
+        assertThat(noNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.onlyNull(INTEGER))))).isFalse();
+        assertThat(noNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.notNull(INTEGER))))).isTrue();
+        assertThat(noNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.singleValue(INTEGER, 15L))))).isTrue();
+        assertThat(noNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.singleValue(INTEGER, 25L))))).isFalse();
+
+        AddFileEntry allNulls = addFileWithJsonStats(
+                """
+                {
+                  "numRecords": 2,
+                  "minValues": {},
+                  "maxValues": {},
+                  "nullCount": {"col-parent": {"col-child": 2}}
+                }
+                """);
+        TupleDomain<DeltaLakeColumnHandle> allNullsPredicate = createStatisticsPredicate(allNulls, List.of(childColumn));
+        assertThat(allNullsPredicate.getDomains().orElseThrow().get(childColumn)).isEqualTo(Domain.onlyNull(INTEGER));
+        assertThat(allNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.onlyNull(INTEGER))))).isTrue();
+        assertThat(allNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.notNull(INTEGER))))).isFalse();
+
+        AddFileEntry missingStats = addFileWithJsonStats(
+                """
+                {
+                  "numRecords": 2,
+                  "minValues": {},
+                  "maxValues": {},
+                  "nullCount": {}
+                }
+                """);
+        TupleDomain<DeltaLakeColumnHandle> missingPredicate = createStatisticsPredicate(missingStats, List.of(childColumn));
+        assertThat(missingPredicate.isAll()).isTrue();
+
+        AddFileEntry partialNulls = addFileWithJsonStats(
+                """
+                {
+                  "numRecords": 3,
+                  "minValues": {"col-parent": {"col-child": 10}},
+                  "maxValues": {"col-parent": {"col-child": 20}},
+                  "nullCount": {"col-parent": {"col-child": 1}}
+                }
+                """);
+        TupleDomain<DeltaLakeColumnHandle> partialNullsPredicate = createStatisticsPredicate(partialNulls, List.of(childColumn));
+        assertThat(partialNullsPredicate.getDomains().orElseThrow().get(childColumn))
+                .isEqualTo(Domain.create(ValueSet.ofRanges(Range.range(INTEGER, 10L, true, 20L, true)), true));
+        assertThat(partialNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.onlyNull(INTEGER))))).isTrue();
+        assertThat(partialNullsPredicate.overlaps(TupleDomain.withColumnDomains(Map.of(childColumn, Domain.singleValue(INTEGER, 5L))))).isFalse();
+    }
+
+    private static AddFileEntry addFileWithJsonStats(String jsonStats)
+    {
+        return new AddFileEntry(
+                "file.parquet",
+                Map.of(),
+                Map.of(),
+                100L,
+                0L,
+                true,
+                Optional.of(jsonStats),
+                Optional.empty(),
+                Map.of(),
+                Optional.empty());
     }
 }

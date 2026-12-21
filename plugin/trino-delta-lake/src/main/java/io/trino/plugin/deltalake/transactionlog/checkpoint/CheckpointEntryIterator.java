@@ -615,7 +615,6 @@ public class CheckpointEntryIterator
             }
             if (type instanceof RowType rowType) {
                 if (checkpointRowStatisticsWritingEnabled) {
-                    // RowType column statistics are not used for query planning, but need to be copied when writing out new Checkpoint files.
                     values.put(name, rowType.getObject(fieldBlock, fieldIndex));
                 }
                 continue;
@@ -650,7 +649,6 @@ public class CheckpointEntryIterator
             }
             if (metadata.type() instanceof RowType) {
                 if (checkpointRowStatisticsWritingEnabled) {
-                    // RowType column statistics are not used for query planning, but need to be copied when writing out new Checkpoint files.
                     values.put(metadata.physicalName(), getRow(fieldBlock, fieldIndex));
                 }
                 continue;

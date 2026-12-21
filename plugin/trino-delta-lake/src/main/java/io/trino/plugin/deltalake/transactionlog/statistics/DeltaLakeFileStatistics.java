@@ -37,6 +37,14 @@ public interface DeltaLakeFileStatistics
 
     Optional<Long> getNullCount(String columnName);
 
+    default Optional<Long> getNullCount(DeltaLakeColumnHandle columnHandle)
+    {
+        if (!columnHandle.isBaseColumn()) {
+            return Optional.empty();
+        }
+        return getNullCount(columnHandle.basePhysicalColumnName());
+    }
+
     Optional<Object> getMinColumnValue(DeltaLakeColumnHandle columnHandle);
 
     Optional<Object> getMaxColumnValue(DeltaLakeColumnHandle columnHandle);

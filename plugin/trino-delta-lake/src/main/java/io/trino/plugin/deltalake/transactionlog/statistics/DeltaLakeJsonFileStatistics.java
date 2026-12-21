@@ -16,6 +16,7 @@ package io.trino.plugin.deltalake.transactionlog.statistics;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.airlift.json.JsonMapperProvider;
 import io.airlift.log.Logger;
@@ -40,6 +41,7 @@ import static com.google.common.math.LongMath.divide;
 import static io.airlift.slice.SizeOf.estimatedSizeOf;
 import static io.airlift.slice.SizeOf.instanceSize;
 import static io.trino.plugin.base.util.JsonUtils.parseJson;
+import static io.trino.plugin.deltalake.transactionlog.TransactionLogAccess.canonicalizeColumnName;
 import static io.trino.plugin.deltalake.transactionlog.TransactionLogAccess.toCanonicalNameKeyedMap;
 import static io.trino.plugin.deltalake.transactionlog.TransactionLogParser.JSON_STATISTICS_TIMESTAMP_FORMATTER;
 import static io.trino.plugin.deltalake.transactionlog.TransactionLogParser.START_OF_MODERN_ERA_EPOCH_DAY;
@@ -62,7 +64,10 @@ public class DeltaLakeJsonFileStatistics
 {
     private static final Logger log = Logger.get(DeltaLakeJsonFileStatistics.class);
     private static final long INSTANCE_SIZE = instanceSize(DeltaLakeJsonFileStatistics.class);
-    private static final JsonMapper JSON_MAPPER = new JsonMapperProvider().get();
+    private static final JsonMapper JSON_MAPPER = new JsonMapperProvider().get()
+            .rebuild()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     private final Optional<Long> numRecords;
     private final Optional<Map<CanonicalColumnName, Object>> minValues;
@@ -134,32 +139,28 @@ public class DeltaLakeJsonFileStatistics
     @Override
     public Optional<Object> getMaxColumnValue(DeltaLakeColumnHandle columnHandle)
     {
-        if (!columnHandle.isBaseColumn()) {
-            return Optional.empty();
-        }
-        Optional<Object> value = getStat(columnHandle.basePhysicalColumnName(), maxValues);
+        Optional<Object> value = getStat(columnHandle, maxValues);
         return value.flatMap(o -> deserializeStatisticsValue(columnHandle, String.valueOf(o)));
     }
 
     @Override
     public Optional<Object> getMinColumnValue(DeltaLakeColumnHandle columnHandle)
     {
-        if (!columnHandle.isBaseColumn()) {
-            return Optional.empty();
-        }
-        Optional<Object> value = getStat(columnHandle.basePhysicalColumnName(), minValues);
+        Optional<Object> value = getStat(columnHandle, minValues);
         return value.flatMap(o -> deserializeStatisticsValue(columnHandle, String.valueOf(o)));
     }
 
     private Optional<Object> deserializeStatisticsValue(DeltaLakeColumnHandle columnHandle, String statValue)
     {
-        if (!columnHandle.isBaseColumn()) {
-            return Optional.empty();
-        }
-
+        Type columnType = columnHandle.type();
         Object columnValue;
         try {
-            columnValue = deserializeColumnValue(columnHandle, statValue, DeltaLakeJsonFileStatistics::readStatisticsTimestamp, DeltaLakeJsonFileStatistics::readStatisticsTimestampWithZone);
+            columnValue = deserializeColumnValue(
+                    columnHandle.qualifiedPhysicalName(),
+                    columnType,
+                    statValue,
+                    DeltaLakeJsonFileStatistics::readStatisticsTimestamp,
+                    DeltaLakeJsonFileStatistics::readStatisticsTimestampWithZone);
         }
         catch (TrinoException e) {
             // Catching exception and returning empty stats so that one un-serializable column doesn't prevent the use of statistics for all columns
@@ -168,7 +169,6 @@ public class DeltaLakeJsonFileStatistics
             return Optional.empty();
         }
 
-        Type columnType = columnHandle.baseType();
         if (columnType.equals(DATE)) {
             long epochDate = (long) columnValue;
             if (epochDate < START_OF_MODERN_ERA_EPOCH_DAY) {
@@ -208,6 +208,48 @@ public class DeltaLakeJsonFileStatistics
     public Optional<Long> getNullCount(String columnName)
     {
         return getStat(columnName, nullCount).map(o -> Long.valueOf(o.toString()));
+    }
+
+    @Override
+    public Optional<Long> getNullCount(DeltaLakeColumnHandle columnHandle)
+    {
+        return getStat(columnHandle, nullCount).map(o -> Long.valueOf(o.toString()));
+    }
+
+    private Optional<Object> getStat(DeltaLakeColumnHandle columnHandle, Optional<Map<CanonicalColumnName, Object>> stats)
+    {
+        if (columnHandle.isBaseColumn()) {
+            return getStat(columnHandle.basePhysicalColumnName(), stats);
+        }
+        if (stats.isEmpty()) {
+            return Optional.empty();
+        }
+        Object current = stats.get().get(new CanonicalColumnName(columnHandle.basePhysicalColumnName()));
+        if (current == null) {
+            return Optional.empty();
+        }
+        for (String nestedFieldName : columnHandle.projectionInfo().orElseThrow().dereferencePhysicalNames()) {
+            if (!(current instanceof Map<?, ?> map)) {
+                return Optional.empty();
+            }
+            String canonicalTarget = canonicalizeColumnName(nestedFieldName);
+            Object next = null;
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() instanceof String key && canonicalizeColumnName(key).equals(canonicalTarget)) {
+                    next = entry.getValue();
+                    break;
+                }
+            }
+            if (next == null) {
+                return Optional.empty();
+            }
+            current = next;
+        }
+        if (current instanceof List || current instanceof Map) {
+            log.debug("Skipping statistics value for column with complex value type: %s", columnHandle.qualifiedPhysicalName());
+            return Optional.empty();
+        }
+        return Optional.of(current);
     }
 
     private Optional<Object> getStat(String columnName, Optional<Map<CanonicalColumnName, Object>> stats)

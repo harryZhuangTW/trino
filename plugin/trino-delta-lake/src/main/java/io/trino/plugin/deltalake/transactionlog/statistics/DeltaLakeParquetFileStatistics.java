@@ -16,11 +16,18 @@ package io.trino.plugin.deltalake.transactionlog.statistics;
 import io.airlift.log.Logger;
 import io.airlift.slice.SizeOf;
 import io.trino.plugin.deltalake.DeltaLakeColumnHandle;
+import io.trino.plugin.deltalake.DeltaLakeColumnProjectionInfo;
 import io.trino.plugin.deltalake.transactionlog.CanonicalColumnName;
 import io.trino.plugin.deltalake.transactionlog.TransactionLogAccess;
 import io.trino.spi.block.Block;
 import io.trino.spi.block.SqlMap;
 import io.trino.spi.block.SqlRow;
+import io.trino.spi.block.ValueBlock;
+import io.trino.spi.type.ArrayType;
+import io.trino.spi.type.MapType;
+import io.trino.spi.type.RowType;
+import io.trino.spi.type.TimestampWithTimeZoneType;
+import io.trino.spi.type.Type;
 
 import java.util.List;
 import java.util.Map;
@@ -31,6 +38,8 @@ import static com.google.common.base.MoreObjects.toStringHelper;
 import static io.airlift.slice.SizeOf.estimatedSizeOf;
 import static io.airlift.slice.SizeOf.instanceSize;
 import static io.trino.plugin.deltalake.transactionlog.TransactionLogAccess.toCanonicalNameKeyedMap;
+import static io.trino.spi.type.BigintType.BIGINT;
+import static io.trino.spi.type.TypeUtils.readNativeValue;
 import static java.util.Objects.requireNonNull;
 
 public class DeltaLakeParquetFileStatistics
@@ -106,25 +115,80 @@ public class DeltaLakeParquetFileStatistics
     @Override
     public Optional<Object> getMaxColumnValue(DeltaLakeColumnHandle columnHandle)
     {
-        if (!columnHandle.isBaseColumn()) {
-            return Optional.empty();
-        }
-        return getStat(columnHandle.basePhysicalColumnName(), maxValues);
+        return getStat(columnHandle, maxValues, false);
     }
 
     @Override
     public Optional<Object> getMinColumnValue(DeltaLakeColumnHandle columnHandle)
     {
-        if (!columnHandle.isBaseColumn()) {
-            return Optional.empty();
-        }
-        return getStat(columnHandle.basePhysicalColumnName(), minValues);
+        return getStat(columnHandle, minValues, false);
     }
 
     @Override
     public Optional<Long> getNullCount(String columnName)
     {
         return getStat(columnName, nullCount).map(o -> Long.valueOf(o.toString()));
+    }
+
+    @Override
+    public Optional<Long> getNullCount(DeltaLakeColumnHandle columnHandle)
+    {
+        if (columnHandle.isBaseColumn()) {
+            return getNullCount(columnHandle.basePhysicalColumnName());
+        }
+        return getStat(columnHandle, nullCount, true).map(o -> Long.valueOf(o.toString()));
+    }
+
+    private Optional<Object> getStat(DeltaLakeColumnHandle columnHandle, Optional<Map<CanonicalColumnName, Object>> stats, boolean isNullCount)
+    {
+        if (columnHandle.isBaseColumn()) {
+            return getStat(columnHandle.basePhysicalColumnName(), stats);
+        }
+        if (stats.isEmpty()) {
+            return Optional.empty();
+        }
+        Object current = stats.get().get(new CanonicalColumnName(columnHandle.basePhysicalColumnName()));
+        if (current == null) {
+            return Optional.empty();
+        }
+        Type currentType = columnHandle.basePhysicalType();
+        DeltaLakeColumnProjectionInfo projectionInfo = columnHandle.projectionInfo().orElseThrow();
+        List<Integer> dereferenceIndices = projectionInfo.dereferenceIndices();
+        for (int i = 0; i < dereferenceIndices.size(); i++) {
+            int fieldIndex = dereferenceIndices.get(i);
+            if (!(current instanceof SqlRow sqlRow) || !(currentType instanceof RowType rowType)) {
+                return Optional.empty();
+            }
+            if (fieldIndex < 0 || fieldIndex >= sqlRow.getFieldCount() || fieldIndex >= rowType.getFields().size()) {
+                return Optional.empty();
+            }
+            ValueBlock fieldBlock = sqlRow.getUnderlyingFieldBlock(fieldIndex);
+            int fieldPosition = sqlRow.getUnderlyingFieldPosition(fieldIndex);
+            if (fieldBlock.isNull(fieldPosition)) {
+                return Optional.empty();
+            }
+            currentType = rowType.getFields().get(fieldIndex).getType();
+            if (i < dereferenceIndices.size() - 1) {
+                if (!(currentType instanceof RowType innerRowType)) {
+                    return Optional.empty();
+                }
+                current = innerRowType.getObject(fieldBlock, fieldPosition);
+            }
+            else {
+                if (currentType instanceof RowType || currentType instanceof ArrayType || currentType instanceof MapType) {
+                    log.debug("Skipping statistics value for column with complex value type: %s", columnHandle.qualifiedPhysicalName());
+                    return Optional.empty();
+                }
+                if (isNullCount) {
+                    return Optional.of(BIGINT.getLong(fieldBlock, fieldPosition));
+                }
+                if (currentType instanceof TimestampWithTimeZoneType) {
+                    return Optional.empty();
+                }
+                return Optional.of(readNativeValue(currentType, fieldBlock, fieldPosition));
+            }
+        }
+        return Optional.empty();
     }
 
     private Optional<Object> getStat(String columnName, Optional<Map<CanonicalColumnName, Object>> stats)
