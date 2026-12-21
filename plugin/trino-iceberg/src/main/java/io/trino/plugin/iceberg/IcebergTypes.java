@@ -169,6 +169,9 @@ public final class IcebergTypes
             return (long) (int) value;
         }
         if (icebergType instanceof Types.LongType) {
+            if (value instanceof Integer intValue) {
+                return intValue.longValue();
+            }
             //noinspection RedundantCast
             return (long) value;
         }
@@ -176,6 +179,9 @@ public final class IcebergTypes
             return (long) floatToIntBits((float) value);
         }
         if (icebergType instanceof Types.DoubleType) {
+            if (value instanceof Float floatValue) {
+                return floatValue.doubleValue();
+            }
             //noinspection RedundantCast
             return (double) value;
         }

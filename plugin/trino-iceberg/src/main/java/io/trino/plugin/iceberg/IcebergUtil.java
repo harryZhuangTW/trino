@@ -855,8 +855,7 @@ public final class IcebergUtil
             }
             int id = field.sourceId();
             org.apache.iceberg.types.Type type = spec.schema().findType(id);
-            Class<?> javaClass = type.typeId().javaClass();
-            Object value = partition.get(index, javaClass);
+            Object value = partition.get(index, Object.class);
 
             if (value == null) {
                 partitionKeys.put(id, Optional.empty());

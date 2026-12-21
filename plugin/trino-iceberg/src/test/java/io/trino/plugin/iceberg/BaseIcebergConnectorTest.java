@@ -9342,6 +9342,34 @@ public abstract class BaseIcebergConnectorTest
         }
     }
 
+    @Test // regression test for https://github.com/trinodb/trino/issues/32823
+    public void testTimeTravelAfterWideningTruncatePartitionedColumn()
+    {
+        try (TestTable table = newTrinoTable(
+                "test_widen_truncate_partition_",
+                "(id bigint, w_int integer, dt date) WITH (partitioning = ARRAY['dt'])")) {
+            assertUpdate("INSERT INTO " + table.getName() + " VALUES (1, 10, DATE '2026-01-01')", 1);
+            long snapshot1 = getCurrentSnapshotId(table.getName());
+
+            assertUpdate("ALTER TABLE " + table.getName() + " SET PROPERTIES partitioning = ARRAY['dt', 'truncate(w_int, 10)']");
+            assertUpdate("INSERT INTO " + table.getName() + " VALUES (2, -20, DATE '2026-01-02'), (3, 35, DATE '2026-01-02')", 2);
+            long snapshot2 = getCurrentSnapshotId(table.getName());
+
+            assertUpdate("ALTER TABLE " + table.getName() + " ALTER COLUMN w_int SET DATA TYPE bigint");
+            assertUpdate("INSERT INTO " + table.getName() + " VALUES (4, 2147483648, DATE '2026-01-03')", 1);
+            long snapshot3 = getCurrentSnapshotId(table.getName());
+
+            assertThat(query("SELECT count(*) FROM " + table.getName() + " FOR VERSION AS OF " + snapshot1))
+                    .matches("VALUES BIGINT '1'");
+            assertThat(query("SELECT count(*) FROM " + table.getName() + " FOR VERSION AS OF " + snapshot2))
+                    .matches("VALUES BIGINT '3'");
+            assertThat(query("SELECT * FROM " + table.getName() + " FOR VERSION AS OF " + snapshot2))
+                    .matches("VALUES (BIGINT '1', BIGINT '10', DATE '2026-01-01'), (BIGINT '2', BIGINT '-20', DATE '2026-01-02'), (BIGINT '3', BIGINT '35', DATE '2026-01-02')");
+            assertThat(query("SELECT count(*) FROM " + table.getName() + " FOR VERSION AS OF " + snapshot3))
+                    .matches("VALUES BIGINT '4'");
+        }
+    }
+
     @Test // regression test for https://github.com/trinodb/trino/issues/29802
     public void testColumnTypeEvolutionWithStatistics()
     {

@@ -181,7 +181,7 @@ public class EntriesTable
                         Object value = null;
                         Integer fieldId = type.fieldIds().get(i);
                         if (fieldId != null) {
-                            value = convertIcebergValueToTrino(icebergType, partition.get(i, icebergType.typeId().javaClass()));
+                            value = convertIcebergValueToTrino(icebergType, partition.get(i, Object.class));
                         }
                         writeNativeValue(trinoType, partitionBuilder.get(i), value);
                     }
